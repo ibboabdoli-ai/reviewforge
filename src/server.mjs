@@ -16,6 +16,7 @@ import * as ui from './ui.mjs';
 import { createLimiter } from './rate-limit.mjs';
 import { repositoryAllowed, reserveDailyReview, reserveProfferaPilotCalls, isProffera, pilotBypassesFallbackGate, nextUtcDay, effectiveReviewPostMode, isUnlimitedShadowRepository } from './review-policy.mjs';
 import { retryState } from './queue-policy.mjs';
+import { reviewFailureMessage } from './review-telemetry.mjs';
 
 assertConfig();
 const db=await openConfiguredDatabase(config);if(config.demoMode && config.nodeEnv!=='production')await seedDemo(db);
@@ -294,7 +295,7 @@ export async function processQueue(reviewId=null){
     const retries=job.attempts + (db.claimJob?0:1);
     const next=retryState(Number(retries),Date.now(),modelCallsMayHaveStarted||err?.nonRetryable===true);
     await db.prepare('UPDATE jobs SET status=?,next_attempt_at=? WHERE id=?').run(next.failed?'failed':'queued',next.nextAttemptAt,job.job_id);
-    const errorText=String(err.message).slice(0,260);
+    const errorText=reviewFailureMessage(err);
     if(next.failed){
       const summary=modelCallsMayHaveStarted
         ? 'AI review incomplete; automatic replay disabled to prevent duplicate model costs.'

@@ -24,3 +24,30 @@ test('unfinished provider response cannot become a clean pilot verdict',async()=
     await assert.rejects(reviewWithAI([file],{model:'gpt-6-luna',profferaPilot:true}),/did not complete/);
   }finally{globalThis.fetch=old;}
 });
+
+test('completed pilot response records provider usage without source or price',async()=>{
+  const old=globalThis.fetch;
+  globalThis.fetch=async()=>({ok:true,json:async()=>({status:'completed',
+    usage:{input_tokens:21,output_tokens:4,total_tokens:25},
+    output_text:JSON.stringify({summary:'No issue in fixture',findings:[]})})});
+  try{
+    const result=await reviewWithAI([file],{model:'gpt-6-luna',profferaPilot:true});
+    assert.deepEqual(result.telemetry.tokens,{inputTokens:21,outputTokens:4,totalTokens:25});
+    assert.equal(result.telemetry.model,'gpt-6-luna');
+    assert.equal(typeof result.telemetry.durationMs,'number');
+    assert.equal('price' in result.telemetry,false);
+  }finally{globalThis.fetch=old;}
+});
+
+test('failed pilot response retains usage counters on the error',async()=>{
+  const old=globalThis.fetch;
+  globalThis.fetch=async()=>({ok:true,json:async()=>({status:'incomplete',
+    usage:{input_tokens:20,output_tokens:1,total_tokens:21},
+    output_text:JSON.stringify({summary:'not a verdict',findings:[]})})});
+  try{
+    await assert.rejects(reviewWithAI([file],{model:'gpt-6-luna',profferaPilot:true}),error=>{
+      assert.deepEqual(error.telemetry.tokens,{inputTokens:20,outputTokens:1,totalTokens:21});
+      return true;
+    });
+  }finally{globalThis.fetch=old;}
+});
