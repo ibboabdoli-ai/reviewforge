@@ -107,6 +107,13 @@ export async function analyzePullRequestStep({
             : 'AI daily allowance exhausted; no calls made. Review deferred until the next UTC day.'};
       }
     }
+    // Quota reservation may await storage while the PR moves to another SHA.
+    const afterReservation=await api(pullPath,token);
+    if(afterReservation.head?.sha!==headSha || afterReservation.state!=='open' ||
+       (afterReservation.draft && !allowDraft)) return {
+      status:'superseded',posted:0,findings:[],coverage,
+      summary:'PR changed during quota reservation; no model calls made.'
+    };
     const inserted=await deps.initProgress({
       reviewId,planHash,totalBatches:batches.length
     });
@@ -117,6 +124,12 @@ export async function analyzePullRequestStep({
   }
 
   if(next<batches.length){
+    const beforeModel=await api(pullPath,token);
+    if(beforeModel.head?.sha!==headSha || beforeModel.state!=='open' ||
+       (beforeModel.draft && !allowDraft)) return {
+      status:'superseded',posted:0,findings:[],coverage,
+      summary:'PR changed during checkpoint operations; no model calls made.'
+    };
     // A saved reservation cannot bypass an emergency kill switch.
     if(isProffera(repository) && (!config.aiProfferaPilotEnabled||config.aiPilotMaxModelCalls===0)) return {
       status:'partial',posted:0,findings:[],coverage,
@@ -134,9 +147,23 @@ export async function analyzePullRequestStep({
     catch(error){error.nonRetryable=true;throw error;}
     const accepted=validateFindings(response.findings,batch);
     const stats=response.diagnostics;
+    const reported=response.telemetry;
+    const measured=reported?.tokens;
+    const telemetry=reported && typeof reported.model==='string' &&
+      /^[a-zA-Z0-9._-]{1,100}$/.test(reported.model) &&
+      Number.isSafeInteger(reported.durationMs) && reported.durationMs>=0 &&
+      reported.durationMs<=3600000
+      ?{model:reported.model,durationMs:reported.durationMs,
+        tokens:measured && [measured.inputTokens,measured.outputTokens,measured.totalTokens].every(
+          n=>Number.isSafeInteger(n)&&n>=0) &&
+          measured.inputTokens+measured.outputTokens<=measured.totalTokens
+          ?{inputTokens:measured.inputTokens,outputTokens:measured.outputTokens,
+            totalTokens:measured.totalTokens}:null}:null;
     const item={
       summary:'Batch '+(next+1)+'/'+batches.length+(choice?' ['+choice.model+']':'')+': '+String(response.summary||'').slice(0,350),
       findings:accepted,
+      telemetry,
+      coverage:next===0?coverage:null,
       // Integer counts help diagnose false negatives without retaining raw
       // model output or unvalidated potentially sensitive suggestions.
       diagnostics:stats&&[stats.modelSuggestions,stats.acceptedFindings,stats.filteredFindings].every(
