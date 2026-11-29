@@ -25,7 +25,37 @@ export function removedLines(patch='') {
   }
   return lines;
 }
+// File-wide addition/deletion totals do not detect omitted context or malformed hunk headers.
+function hasCompleteHunks(patch){
+  const lines=patch.split('\n');
+  if(lines.at(-1)==='')lines.pop();
+  // Some callers supply a unified file-header pair instead of GitHub's hunk-only patch.
+  if(lines[0]?.startsWith('--- ')&&lines[1]?.startsWith('+++ '))lines.splice(0,2);
+  let active=false,oldLeft=0,newLeft=0,canMark=false;
+  for(const line of lines){
+    const h=line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/);
+    if(h){
+      if(active&&(oldLeft!==0||newLeft!==0))return false;
+      const oldStart=Number(h[1]),newStart=Number(h[3]);
+      oldLeft=Number(h[2]??1);newLeft=Number(h[4]??1);
+      if(![oldStart,newStart,oldLeft,newLeft].every(n=>Number.isSafeInteger(n)&&n>=0)||
+         (oldLeft>0&&oldStart===0)||(newLeft>0&&newStart===0))return false;
+      active=true;canMark=false;continue;
+    }
+    if(!active)return false;
+    if(line==='\\ No newline at end of file'){
+      if(!canMark)return false;
+      canMark=false;continue;
+    }
+    if(![' ','+','-'].includes(line[0]))return false;
+    if(line[0]!=='+'&&--oldLeft<0)return false;
+    if(line[0]!=='-'&&--newLeft<0)return false;
+    canMark=true;
+  }
+  return active&&oldLeft===0&&newLeft===0;
+}
 function patchTotalsMatch(file){
+  if(!hasCompleteHunks(file.patch))return false;
   // GitHub reports whole-file counts even when the returned patch is incomplete.
   // Callers without file totals retain their existing compatibility behavior.
   if(!('additions' in file)&&!('deletions' in file)&&!('changes' in file))return true;
