@@ -15,13 +15,15 @@ export function validPrNumber(value) {
   const number=Number(str);
   return Number.isSafeInteger(number)?number:null;
 }
-export async function enqueueManualReview(db,{userId,repoFullName,prNumber,expectedHeadSha=null,policy,fetchPull,installationToken}){
+export async function enqueueManualReview(db,{userId,repoFullName,prNumber,expectedHeadSha=null,expectedInstallationId=null,policy,fetchPull,installationToken}){
   if(!manualReviewAllowed(repoFullName,policy))throw Object.assign(new Error('Manual review is not enabled for this repository.'),{status:403});
   const number=validPrNumber(prNumber);
   if(!number)throw Object.assign(new Error('Invalid PR number.'),{status:400});
   // Ownership is checked server-side: never trust repository or installation IDs from the form.
   const repo=await db.prepare("SELECT p.id,p.installation_id,p.full_name FROM repositories p JOIN installations i ON i.id=p.installation_id WHERE p.full_name=? AND i.owner_user_id=? AND i.status='active' AND p.enabled=1").get(repoFullName,userId);
   if(!repo)throw Object.assign(new Error('Repository not accessible for manual review.'),{status:403});
+  if(expectedInstallationId!==null && Number(repo.installation_id)!==Number(expectedInstallationId))
+    throw Object.assign(new Error('Signed installation does not match the connected repository.'),{status:403});
   const token=await installationToken(repo.installation_id);
   const pull=await fetchPull('/repos/'+repo.full_name+'/pulls/'+number,token);
   const head=pull.head?.sha;

@@ -9,6 +9,7 @@ import { githubOAuthCode, persistUserToken, githubApi, syncInstallations, instal
 import { isCodeRabbitQuotaEvent, currentHeadReviewRequest, alreadyReviewedExactHead } from './coderabbit-fallback.mjs';
 import { localDemoReview } from './reviewer.mjs';
 import { enqueueManualReview } from './manual-review.mjs';
+import { profferaOwnerShadowCommandSha } from './proffera-comment-command.mjs';
 import { requestWorkerReview, getWorkerReviewStatus } from './worker-review.mjs';
 import { analyzePullRequestStep } from './incremental-review.mjs';
 import { checkout,portal,processStripeEvent } from './stripe.mjs';
@@ -81,7 +82,7 @@ async function webhookGithub(req,res){
   const exists=await db.prepare('SELECT id FROM deliveries WHERE id=?').get(delivery);
   if(exists){send(res,200,'Duplicate delivery','text/plain');return;}
   const payload=JSON.parse(raw),event=req.headers['x-github-event'];
-  let queued=false;
+  let queued=false,queuedReviewId=null;
   if(event==='pull_request'&&['opened','synchronize','reopened','ready_for_review'].includes(payload.action)
      && (!repositoryAllowed(payload.repository?.full_name,config.aiFallbackOnlyRepositories) ||
        pilotBypassesFallbackGate(payload.repository?.full_name,config.aiProfferaPilotEnabled))) {
@@ -114,6 +115,29 @@ async function webhookGithub(req,res){
           await db.prepare('INSERT OR IGNORE INTO jobs(review_id) VALUES(?)').run(r.id);
           queued=true;
           }
+        }
+      }
+    }
+  }
+  if(event==='issue_comment' && config.aiProfferaPilotEnabled &&
+     config.aiPilotMaxModelCalls>0 && integrations().ai){
+    const requestedSha=profferaOwnerShadowCommandSha(payload);
+    if(requestedSha && payload.installation?.id){
+      const owner=await db.prepare('SELECT id FROM users WHERE github_id=? AND lower(login)=?')
+        .get(payload.sender.id,'ibboabdoli-ai');
+      if(owner){
+        try{
+          const requested=await enqueueManualReview(db,{
+            userId:owner.id,repoFullName:payload.repository.full_name,
+            prNumber:payload.issue.number,expectedHeadSha:requestedSha,
+            expectedInstallationId:payload.installation.id,policy:config,
+            fetchPull:githubApi,installationToken
+          });
+          if(requested.created){queued=true;queuedReviewId=requested.id;}
+        }catch(error){
+          if([400,403,409].includes(error?.status))
+            console.warn('[manual-comment] rejected:',String(error.message).slice(0,180));
+          else throw error;
         }
       }
     }
@@ -192,7 +216,7 @@ async function webhookGithub(req,res){
   if (queued && process.env.VERCEL && integrations().github && integrations().ai) {
     try {
       const { waitUntil } = await import('@vercel/functions');
-      waitUntil(processQueue().catch(error =>
+      waitUntil(processQueue(queuedReviewId).catch(error =>
         console.error('[worker] background review failed:', String(error.message).slice(0,180))));
     } catch(error) {
       // The job remains queued in Neon for recovery; do not falsely report delivery failure.
