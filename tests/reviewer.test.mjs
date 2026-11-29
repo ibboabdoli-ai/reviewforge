@@ -14,7 +14,7 @@ test('Review findings must be anchored to added lines with high confidence',()=>
   assert.equal(findings.length,1);assert.equal(findings[0].line,8);
 });
 test('Large diffs and lockfiles are limited',()=>{
-  const files=[{filename:'package-lock.json',patch:'@@ -1 +1 @@\n+a'}, {filename:'src/app.ts',patch:'x'.repeat(70000)}];
+  const files=[{filename:'package-lock.json',patch:'@@ -1 +1 @@\n+a'}, {filename:'src/app.ts',patch:'@@ -0,0 +1 @@\n+'+'x'.repeat(70000)}];
   const selected=selectFilesForReview(files);
   assert.equal(selected.files.length,0);
   assert.equal(selected.coverage.oversized,1);

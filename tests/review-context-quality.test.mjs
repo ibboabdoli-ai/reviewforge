@@ -9,9 +9,9 @@ import { config } from '../src/config.mjs';
 const sha='a'.repeat(40), repo='sample/review-demo';
 const files=[
  {filename:'src/lib/company-directory-detail-validation.ts',status:'modified',
-  patch:'@@ -15,6 +17,8 @@\n const errors=collectBolagsverketApiErrors(payload);\n+if (isDeterministicBolagsverketOrganizationNotFound(errors)) {\n+  throw new BolagsverketOrganizationNotFoundError();\n+}'},
+  patch:'@@ -15 +17,4 @@\n const errors=collectBolagsverketApiErrors(payload);\n+if (isDeterministicBolagsverketOrganizationNotFound(errors)) {\n+  throw new BolagsverketOrganizationNotFoundError();\n+}'},
  {filename:'src/lib/company-directory-discovery-queue.ts',status:'modified',
-  patch:'@@ -520,2 +520,3 @@\n const terminal=attemptCount>=MAX_ATTEMPTS;\n+const delay=deterministicNotFound ? 24*60 : 1;'},
+  patch:'@@ -520 +520,2 @@\n const terminal=attemptCount>=MAX_ATTEMPTS;\n+const delay=deterministicNotFound ? 24*60 : 1;'},
  {filename:'tests/company-directory-discovery-not-found-backoff.test.ts',status:'added',
   patch:'@@ -0,0 +1,2 @@\n+expect(retry.values).toContain(24*60);\n+expect(retry.values).toContain("pending_verify");'}
 ];
