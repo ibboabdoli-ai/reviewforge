@@ -57,3 +57,34 @@ test('legacy pipeline preserves distinct findings on opposing diff sides',async(
   assert.equal(result.status,'completed');
   assert.deepEqual(result.findings.map(f=>f.side).sort(),['LEFT','RIGHT']);
 });
+
+for(const mode of ['dry-run','live','fallback']){
+  test(`legacy ${mode} stops before quota or model on partial coverage`,async()=>{
+    let reservations=0,analyses=0,posts=0;
+    const result=await analyzePullRequest({...target,postMode:mode},{
+      installationToken:async()=> 'fixture',
+      githubApi:async()=>({head:{sha},state:'open',draft:false}),
+      changedFiles:async()=>[...files,{filename:'.github/workflows/protected.yml',status:'removed'}],
+      reserveModelCalls:async()=>{reservations++;return true;},
+      reviewWithAI:async()=>{analyses++;return {summary:'Fixture',findings:[]};},
+      postReview:async()=>{posts++;return 'inline';}
+    });
+    assert.equal(result.status,'partial');
+    assert.equal(result.coverage.complete,false);
+    assert.equal(result.coverage.removedWorkflows,1);
+    assert.deepEqual({reservations,analyses,posts},{reservations:0,analyses:0,posts:0});
+  });
+}
+test('legacy complete dry-run still reserves and analyzes',async()=>{
+  let reservations=0,analyses=0,posts=0;
+  const result=await analyzePullRequest({...target,postMode:'dry-run'},{
+    installationToken:async()=> 'fixture',
+    githubApi:async()=>({head:{sha},state:'open',draft:false}),
+    changedFiles:async()=>files,
+    reserveModelCalls:async()=>{reservations++;return true;},
+    reviewWithAI:async()=>{analyses++;return {summary:'Fixture',findings:[]};},
+    postReview:async()=>{posts++;return 'inline';}
+  });
+  assert.equal(result.status,'completed');
+  assert.deepEqual({reservations,analyses,posts},{reservations:1,analyses:1,posts:0});
+});

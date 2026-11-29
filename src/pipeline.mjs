@@ -31,6 +31,10 @@ export async function analyzePullRequest({ repository, number, headSha, installa
     return {status:'skipped',summary:'Pull request is draft or no longer open.',findings:[],posted:0};
   }
   const {batches,coverage}=planReviewBatches(await filesFor({repoFullName:repository,prNumber:number,token}));
+  if(!coverage.complete || !batches.length) {
+    return {status:'partial',posted:0,findings:[],coverage,
+      summary:coverageSummary(coverage)+' Review incomplete; no AI calls made.'};
+  }
   // Reserve all model attempts BEFORE the first model call. An insufficient
   // global daily cap must not result in a half-reviewed PR or overspend.
   if(batches.length && deps.reserveModelCalls){
