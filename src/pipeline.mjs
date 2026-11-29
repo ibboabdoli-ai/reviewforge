@@ -1,6 +1,6 @@
 import { config } from './config.mjs';
 import { githubApi, installationToken, changedFiles, postReview, ChangedFileInventoryError } from './github.mjs';
-import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI } from './reviewer.mjs';
+import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI, hasCompleteFindingDiagnostics } from './reviewer.mjs';
 import { repositoryAllowed } from './review-policy.mjs';
 import { selectReviewModel } from './model-router.mjs';
 
@@ -64,7 +64,8 @@ export async function analyzePullRequest({ repository, number, headSha, installa
       ...(choice?{model:choice.model,reasoningEffort:choice.effort,modelTier:choice.tier}:{})});
     return {
       summary:'Batch '+(index+1)+'/'+batches.length+(choice?' ['+choice.model+']':'')+': '+String(response.summary||'').slice(0,350),
-      findings:validateFindings(response.findings,part)
+      findings:validateFindings(response.findings,part),
+      diagnostics:response.diagnostics
     };
   }));
   if(batchResults.some(result=>result.status!=='fulfilled')){
@@ -86,6 +87,9 @@ export async function analyzePullRequest({ repository, number, headSha, installa
   if (!coverage.complete || !batches.length) {
     // Never label a partial scan 'clean' or publish an incomplete review.
     return {status:'partial',summary:(postMode==='dry-run'?'[Preview only] ':'')+summary,findings:review.findings,posted:0,coverage};
+  }
+  if(batchResults.some(({value})=>!hasCompleteFindingDiagnostics(value.diagnostics,value.findings))) {
+    return {status:'partial',summary:summary+' Model finding diagnostics are incomplete or inconsistent; no complete verdict or approval is available.',findings:review.findings,posted:0,coverage};
   }
   if (postMode==='dry-run') {
     return {status:'completed',summary:`[Preview only — not posted to GitHub] ${summary}`,findings:review.findings,posted:0,coverage};

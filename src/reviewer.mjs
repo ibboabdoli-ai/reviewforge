@@ -220,6 +220,15 @@ export function validateFindings(raw,files) {
   }
   return output.slice(0,8);
 }
+// An empty validated list is not evidence that the model found nothing.
+export function hasCompleteFindingDiagnostics(stats,findings) {
+  return Array.isArray(findings) && !!stats &&
+    [stats.modelSuggestions,stats.acceptedFindings,stats.filteredFindings].every(
+      n=>Number.isSafeInteger(n)&&n>=0&&n<=1000) &&
+    stats.filteredFindings===0 &&
+    stats.modelSuggestions===stats.acceptedFindings &&
+    stats.acceptedFindings===findings.length;
+}
 export function localDemoReview(diff) {
   const text=String(diff).slice(0,16000);const findings=[];
   const lines=text.split('\n');

@@ -5,7 +5,7 @@ import { analyzePullRequest } from '../src/pipeline.mjs';
 const sha='a'.repeat(40), second='b'.repeat(40);
 const target={repository:'sandbox/sample',number:4,headSha:sha,installationId:123};
 const files=[{filename:'src/checkout.ts',status:'modified',patch:'@@ -10,1 +10,2 @@\n old\n+const password = request.password;'}];
-const report={summary:'Review found a logging exposure.',findings:[{path:'src/checkout.ts',line:11,title:'Exposure',severity:'high',category:'security',body:'Avoid exposing sensitive values.',confidence:0.95}]};
+const report={summary:'Review found a logging exposure.',findings:[{path:'src/checkout.ts',line:11,title:'Exposure',severity:'high',category:'security',body:'Avoid exposing sensitive values.',confidence:0.95}],diagnostics:{modelSuggestions:1,acceptedFindings:1,filteredFindings:0}};
 function deps(heads=[sha,sha],extra={}){
   let lookups=0,posts=0,analyses=0;
   const methods={
@@ -50,8 +50,8 @@ test('legacy pipeline preserves distinct findings on opposing diff sides',async(
   const d=deps(undefined,{
     changedFiles:async()=>[file],
     reviewWithAI:async()=>({summary:'Both sides checked',findings:[
-      {...base,side:'LEFT'}, {...base,side:'RIGHT'}, {...base,side:'RIGHT'}
-    ]})
+      {...base,side:'LEFT'}, {...base,side:'RIGHT'}
+    ],diagnostics:{modelSuggestions:2,acceptedFindings:2,filteredFindings:0}})
   });
   const result=await analyzePullRequest({...target,postMode:'dry-run'},d.methods);
   assert.equal(result.status,'completed');
@@ -66,7 +66,7 @@ for(const mode of ['dry-run','live','fallback']){
       githubApi:async()=>({head:{sha},state:'open',draft:false}),
       changedFiles:async()=>[...files,{filename:'.github/workflows/protected.yml',status:'removed'}],
       reserveModelCalls:async()=>{reservations++;return true;},
-      reviewWithAI:async()=>{analyses++;return {summary:'Fixture',findings:[]};},
+      reviewWithAI:async()=>{analyses++;return {summary:'Fixture',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};},
       postReview:async()=>{posts++;return 'inline';}
     });
     assert.equal(result.status,'partial');
@@ -82,7 +82,7 @@ test('legacy complete dry-run still reserves and analyzes',async()=>{
     githubApi:async()=>({head:{sha},state:'open',draft:false}),
     changedFiles:async()=>files,
     reserveModelCalls:async()=>{reservations++;return true;},
-    reviewWithAI:async()=>{analyses++;return {summary:'Fixture',findings:[]};},
+    reviewWithAI:async()=>{analyses++;return {summary:'Fixture',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};},
     postReview:async()=>{posts++;return 'inline';}
   });
   assert.equal(result.status,'completed');

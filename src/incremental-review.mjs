@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { config } from './config.mjs';
 import { githubApi, installationToken, changedFiles, postReview, ChangedFileInventoryError } from './github.mjs';
-import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI } from './reviewer.mjs';
+import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI, hasCompleteFindingDiagnostics } from './reviewer.mjs';
 import { repositoryAllowed, isProffera } from './review-policy.mjs';
 import { selectReviewModel } from './model-router.mjs';
 import { collectReviewContext } from './review-context.mjs';
@@ -208,6 +208,11 @@ export async function analyzePullRequestStep({
      (current.draft && !allowDraft)) return {
     status:'superseded',summary:'PR changed during staged analysis; no GitHub comments posted.',
     findings:[],posted:0
+  };
+  if(results.some((r,i)=>!hasCompleteFindingDiagnostics(r.diagnostics,r.findings) ||
+      validateFindings(r.findings,batches[i]).length!==r.findings.length)) return {
+    status:'partial',summary:summary+' Model finding diagnostics are incomplete or inconsistent; no complete verdict or approval is available.',
+    findings,posted:0,coverage
   };
   if(postMode==='dry-run') return {
     status:'completed',summary:'[Preview only — not posted to GitHub] '+summary,

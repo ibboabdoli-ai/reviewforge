@@ -35,7 +35,7 @@ function fixture(count=37){
         category:'correctness',title:'Synthetic test issue',
         body:'This is a test-only, actionable example that needs attention.',
         confidence:.91
-      }]};
+      }],diagnostics:{modelSuggestions:1,acceptedFindings:1,filteredFindings:0}};
     },
     postReview:async()=>{postCount++;return 'inline';},
     reserveModelCalls:async count=>{quotas.push(count);return {allowed:true};},
@@ -152,7 +152,7 @@ test('large diffs are split into small model payloads and resumable checkpoints'
   const sizes=[];
   f.deps.reviewWithAI=async batch=>{
    sizes.push(batch.reduce((sum,file)=>sum+file.patch.length,0));
-   return {summary:'Checked bounded payload',findings:[]};
+   return {summary:'Checked bounded payload',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};
   };
   const first=await analyzePullRequestStep(target,f.deps);
   assert.equal(first.status,'progress');
@@ -173,8 +173,8 @@ test('incremental pipeline preserves distinct findings on opposing diff sides',a
     const base={path:file.filename,line:1,severity:'high',category:'correctness',
       title:'Synthetic issue',body:'This is a test-only actionable example.',confidence:.91};
     f.deps.reviewWithAI=async()=>({summary:'Both sides checked',findings:[
-      {...base,side:'LEFT'}, {...base,side:'RIGHT'}, {...base,side:'RIGHT'}
-    ]});
+      {...base,side:'LEFT'}, {...base,side:'RIGHT'}
+    ],diagnostics:{modelSuggestions:2,acceptedFindings:2,filteredFindings:0}});
     const result=await analyzePullRequestStep(target,f.deps);
     assert.equal(result.status,'completed');
     assert.deepEqual(result.findings.map(x=>x.side).sort(),['LEFT','RIGHT']);
