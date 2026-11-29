@@ -86,7 +86,7 @@ test('draft PR can run with manual dry-run and cannot post any review',async()=>
   githubApi:async()=>({state:'open',draft:true,head:{sha}}),
   installationToken:async()=> 'test',
   changedFiles:async()=>[{filename:'src/example.ts',status:'modified',patch:'@@ -0,0 +1,1 @@\n+const enabled = true;'}],
-  reviewWithAI:async()=>({summary:'No issues found in changed lines.',findings:[]}),
+  reviewWithAI:async()=>({summary:'No issues found in changed lines.',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}}),
   postReview:async()=>{posts++;return 'inline';}
  };
  const result=await analyzePullRequest(target,dependencies);

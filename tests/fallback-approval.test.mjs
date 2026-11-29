@@ -10,7 +10,7 @@ function run({findings=[],fileCount=1,heads=[sha,sha]}={}){
     githubApi:async()=>({head:{sha:heads[Math.min(checked++,heads.length-1)]},state:'open',draft:false}),
     installationToken:async()=> 'fake',
     changedFiles:async()=>files,
-    reviewWithAI:async()=>({summary:'Checked only shown diff.',findings}),
+    reviewWithAI:async()=>({summary:'Checked only shown diff.',findings,diagnostics:{modelSuggestions:findings.length,acceptedFindings:findings.length,filteredFindings:0}}),
     postReview:async arg=>{calls.push(arg);return 'inline';}
   };
   return {result:analyzePullRequest(target,d),calls};

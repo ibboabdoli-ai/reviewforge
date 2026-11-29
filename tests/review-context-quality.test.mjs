@@ -125,7 +125,7 @@ test('opted-in incremental flow passes context to model without GitHub posting',
   reserveModelCalls:async count=>({allowed:count<=4}),
   reviewWithAI:async(_batch,opts)=>{
    modelInputs.push(opts);calls++;
-   return {summary:'Synthetic model, no findings',findings:[]};
+   return {summary:'Synthetic model, no findings',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};
   },
   postReview:async()=>{posts++;throw Error('Should not post');}
  };

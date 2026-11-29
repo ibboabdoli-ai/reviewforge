@@ -14,7 +14,7 @@ function mock(files){
   githubApi:async()=>({head:{sha},draft:false,state:'open'}),
   installationToken:async()=> 'fake',
   changedFiles:async()=> files,
-  reviewWithAI:async()=>{models++;return {summary:'No issues seen in selected files.',findings:[]}},
+  reviewWithAI:async()=>{models++;return {summary:'No issues seen in selected files.',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}}},
   postReview:async()=>{posts++;return 'inline'}
  },calls:()=>({posts,models})};
 }
@@ -96,8 +96,9 @@ test('reviews across batches deduplicate findings and cap published comments',as
  const r=await analyzePullRequest({...target,postMode:'dry-run'},{
   ...m.dependencies,reviewWithAI:async batch=>({
    summary:'Evidence-based review',
-   findings:batch.slice(0,10).map(f=>({path:f.filename,line:1,severity:'high',
-      category:'correctness',title:'Specific regression',body:'Concrete unsafe behavior requiring a guard.',confidence:.93}))
+   findings:batch.slice(0,8).map(f=>({path:f.filename,line:1,severity:'high',
+      category:'correctness',title:'Specific regression',body:'Concrete unsafe behavior requiring a guard.',confidence:.93})),
+   diagnostics:{modelSuggestions:Math.min(batch.length,8),acceptedFindings:Math.min(batch.length,8),filteredFindings:0}
   })
  });
  assert.equal(r.status,'completed');assert.equal(r.findings.length,8);assert.equal(r.posted,0);
@@ -112,7 +113,7 @@ test('approved repository selects Sol for sensitive code in every applicable bat
   const m=mock([{filename:'src/api/payment.ts',status:'modified',patch:'@@ -0,0 +1,1 @@\n+const payment = 1;'}]);
   const result=await analyzePullRequest({...target,postMode:'dry-run'},{
    ...m.dependencies,
-   reviewWithAI:async (part,options)=>{calls.push(options);return {summary:'Done',findings:[]};}
+   reviewWithAI:async (part,options)=>{calls.push(options);return {summary:'Done',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};}
   });
   assert.equal(result.status,'completed');assert.equal(calls.length,1);
   assert.equal(calls[0].model,config.openai.modelDeep);
@@ -128,7 +129,7 @@ test('unapproved repository keeps legacy model without forcing routing',async()=
   const m=mock([{filename:'src/api/payment.ts',status:'modified',patch:'@@ -0,0 +1,1 @@\n+const payment = 1;'}]);
   const result=await analyzePullRequest({...target,postMode:'dry-run'},{
    ...m.dependencies,
-   reviewWithAI:async (part,options)=>{calls.push(options);return {summary:'Done',findings:[]};}
+   reviewWithAI:async (part,options)=>{calls.push(options);return {summary:'Done',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};}
   });
   assert.equal(result.status,'completed');
   assert.equal(calls[0].model,undefined);
@@ -145,7 +146,7 @@ test('independent model batches start together within one serverless invocation'
   reviewWithAI:async (_part,{batchIndex})=>{
    started.push(batchIndex);
    await gate;
-   return {summary:'Completed one batch',findings:[]};
+   return {summary:'Completed one batch',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};
   }
  });
  await new Promise(resolve=>setImmediate(resolve));
@@ -164,7 +165,7 @@ test('a failed batch never publishes a partial or clean review',async()=>{
    ...m.dependencies,
    reviewWithAI:async (_part,{batchIndex})=>{
     if(batchIndex===2)throw new Error('Model timeout');
-    return {summary:'Only one batch completed',findings:[]};
+    return {summary:'Only one batch completed',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};
    }
   }),
   error=>error?.nonRetryable===true && /no complete review verdict/.test(error.message)
