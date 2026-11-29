@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { config } from './config.mjs';
-import { githubApi, installationToken, changedFiles, postReview } from './github.mjs';
+import { githubApi, installationToken, changedFiles, postReview, ChangedFileInventoryError } from './github.mjs';
 import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI } from './reviewer.mjs';
 import { repositoryAllowed, isProffera } from './review-policy.mjs';
 import { selectReviewModel } from './model-router.mjs';
@@ -40,9 +40,15 @@ export async function analyzePullRequestStep({
     findings:[],posted:0
   };
 
-  const files=await (deps.changedFiles || changedFiles)({
-    repoFullName:repository,prNumber:number,token
-  });
+  let files;
+  try{
+    files=await (deps.changedFiles || changedFiles)({
+      repoFullName:repository,prNumber:number,token,headSha,expectedCount:initial.changed_files
+    });
+  }catch(error){
+    if(!(error instanceof ChangedFileInventoryError))throw error;
+    return {status:'partial',posted:0,findings:[],summary:error.message+' No AI calls made.'};
+  }
   // Keep individual LLM calls modest enough for Vercel's 120s maximum.
   // The legacy all-at-once pipeline retains its previous batch size.
   const {batches,coverage}=planReviewBatches(files,{maxBatchCharacters:24000});

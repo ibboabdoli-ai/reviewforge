@@ -1,5 +1,5 @@
 import { config } from './config.mjs';
-import { githubApi, installationToken, changedFiles, postReview } from './github.mjs';
+import { githubApi, installationToken, changedFiles, postReview, ChangedFileInventoryError } from './github.mjs';
 import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI } from './reviewer.mjs';
 import { repositoryAllowed } from './review-policy.mjs';
 import { selectReviewModel } from './model-router.mjs';
@@ -30,7 +30,14 @@ export async function analyzePullRequest({ repository, number, headSha, installa
   if ((initial.draft && !allowDraft) || initial.state!=='open') {
     return {status:'skipped',summary:'Pull request is draft or no longer open.',findings:[],posted:0};
   }
-  const {batches,coverage}=planReviewBatches(await filesFor({repoFullName:repository,prNumber:number,token}));
+  let files;
+  try{
+    files=await filesFor({repoFullName:repository,prNumber:number,token,headSha,expectedCount:initial.changed_files});
+  }catch(error){
+    if(!(error instanceof ChangedFileInventoryError))throw error;
+    return {status:'partial',posted:0,findings:[],summary:error.message+' No AI calls made.'};
+  }
+  const {batches,coverage}=planReviewBatches(files);
   if(!coverage.complete || !batches.length) {
     return {status:'partial',posted:0,findings:[],coverage,
       summary:coverageSummary(coverage)+' Review incomplete; no AI calls made.'};

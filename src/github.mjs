@@ -96,19 +96,42 @@ export async function syncInstallations(db,user) {
   }
   return {linked,repoCount};
 }
-export async function changedFiles({repoFullName,prNumber,token}) {
+export class ChangedFileInventoryError extends Error {
+  constructor(){
+    super('GitHub changed-file inventory incomplete or inconsistent; no full review available.');
+    this.name='ChangedFileInventoryError';
+    this.nonRetryable=true;
+  }
+}
+export async function changedFiles({repoFullName,prNumber,token,headSha,expectedCount}) {
   const [owner,repo]=repoFullName.split('/');
   if(!/^[\w.-]+$/.test(owner||'')|| !/^[\w.-]+$/.test(repo||''))throw new Error('Invalid repository');
-  const files=[];
+  const path=`/repos/${owner}/${repo}/pulls/${prNumber}`;
+  const invalid=()=>{throw new ChangedFileInventoryError();};
+  if(!Number.isSafeInteger(expectedCount)||expectedCount<0||
+     !/^[0-9a-f]{40}$/i.test(headSha||''))invalid();
+  const files=[],seen=new Set();
   for(let page=1;page<=5;page++) {
-    const part=await githubApi(`/repos/${owner}/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`,token);
-    if(!Array.isArray(part))throw new Error('Unexpected GitHub file list response');
-    files.push(...part);
-    if(part.length<100)return files;
+    const part=await githubApi(path+`/files?per_page=100&page=${page}`,token);
+    if(!Array.isArray(part)||part.length>100)invalid();
+    for(const file of part){
+      const name=file?.filename;
+      if(typeof name!=='string'||!name.trim()||seen.has(name)||
+         ![file.additions,file.deletions,file.changes].every(n=>Number.isSafeInteger(n)&&n>=0)||
+         !Number.isSafeInteger(file.additions+file.deletions)||
+         file.changes!==file.additions+file.deletions)invalid();
+      seen.add(name);files.push(file);
+    }
+    if(files.length>expectedCount)invalid();
+    if(part.length<100){
+      if(files.length!==expectedCount)invalid();
+      const latest=await githubApi(path,token);
+      if(latest?.head?.sha!==headSha||latest.changed_files!==expectedCount)invalid();
+      return files;
+    }
   }
   // A safety guard: don't represent 500/possibly-more files as complete.
-  throw new Error('PR has at least 500 changed files; full review coverage unavailable.');
-  return files;
+  invalid();
 }
 export async function postReview({repoFullName,prNumber,headSha,token,summary,findings,approval=false}) {
   const [owner,repo]=repoFullName.split('/');
