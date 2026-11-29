@@ -63,7 +63,8 @@ test('unknown or unavailable patches are disclosed, not silently skipped',async(
  const r=await analyzePullRequest({...target,postMode:'dry-run'},m.dependencies);
  assert.equal(r.status,'partial');assert.equal(r.coverage.missingPatch,1);
  assert.equal(r.coverage.reviewed,1);
- assert.deepEqual(m.calls(),{posts:0,models:1});
+ assert.match(r.summary,/Review incomplete; no AI calls made/);
+ assert.deepEqual(m.calls(),{posts:0,models:0});
 });
 test('security sensitive files prioritized over components in bounded review',()=>{
  const selection=selectFilesForReview(makeFiles(50));
