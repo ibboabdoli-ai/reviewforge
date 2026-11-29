@@ -164,3 +164,20 @@ test('large diffs are split into small model payloads and resumable checkpoints'
   assert.deepEqual(f.quotas,[2]);
  }finally{f.dispose();}
 });
+
+test('incremental pipeline preserves distinct findings on opposing diff sides',async()=>{
+  const f=fixture(1);
+  try{
+    const file={filename:'src/component0.ts',status:'modified',patch:'@@ -1 +1 @@\n-old();\n+new();'};
+    f.setFiles([file]);
+    const base={path:file.filename,line:1,severity:'high',category:'correctness',
+      title:'Synthetic issue',body:'This is a test-only actionable example.',confidence:.91};
+    f.deps.reviewWithAI=async()=>({summary:'Both sides checked',findings:[
+      {...base,side:'LEFT'}, {...base,side:'RIGHT'}, {...base,side:'RIGHT'}
+    ]});
+    const result=await analyzePullRequestStep(target,f.deps);
+    assert.equal(result.status,'completed');
+    assert.deepEqual(result.findings.map(x=>x.side).sort(),['LEFT','RIGHT']);
+    assert.equal(f.postCount(),0);
+  }finally{f.dispose();}
+});

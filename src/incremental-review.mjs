@@ -193,7 +193,7 @@ export async function analyzePullRequestStep({
   const rank={critical:0,high:1,medium:2,low:3};
   const findings=raw.sort((a,b)=>(rank[a.severity]??4)-(rank[b.severity]??4)||
     b.confidence-a.confidence)
-    .filter((f,i,arr)=>arr.findIndex(g=>g.path===f.path&&g.line===f.line)===i)
+    .filter((f,i,arr)=>arr.findIndex(g=>g.path===f.path&&g.line===f.line&&(g.side??'RIGHT')===(f.side??'RIGHT'))===i)
     .slice(0,8);
   const review={findings,summary:results.map(r=>r.summary).join(' ').slice(0,1200)};
   const summary=coverageSummary(coverage)+' '+review.summary;

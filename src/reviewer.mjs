@@ -4,22 +4,22 @@ import { BEHAVIOR_TEST_REVIEW_METHOD } from './review-method.mjs';
 import { providerUsage } from './review-telemetry.mjs';
 
 export function addedLines(patch='') {
-  const lines=new Set(); let nextLine=0;
+  const lines=new Set(); let nextLine=0,inHunk=false;
   for(const str of patch.split('\n')) {
     const match=str.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if(match){nextLine=Number(match[1]);continue;}
-    if(str.startsWith('+++')||str.startsWith('---'))continue;
+    if(match){nextLine=Number(match[1]);inHunk=true;continue;}
+    if(!inHunk)continue;
     if(str.startsWith('+')) {lines.add(nextLine);nextLine++;}
     else if(str.startsWith(' '))nextLine++;
   }
   return lines;
 }
 export function removedLines(patch='') {
-  const lines=new Set();let oldLine=0;
+  const lines=new Set();let oldLine=0,inHunk=false;
   for(const str of patch.split('\n')){
     const match=str.match(/^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/);
-    if(match){oldLine=Number(match[1]);continue;}
-    if(str.startsWith('+++')||str.startsWith('---'))continue;
+    if(match){oldLine=Number(match[1]);inHunk=true;continue;}
+    if(!inHunk)continue;
     if(str.startsWith('-')){lines.add(oldLine);oldLine++;}
     else if(str.startsWith(' '))oldLine++;
   }

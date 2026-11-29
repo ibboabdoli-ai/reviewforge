@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {planReviewBatches,removedLines,validateFindings} from '../src/reviewer.mjs';
+import {planReviewBatches,addedLines,removedLines,validateFindings} from '../src/reviewer.mjs';
 import {postReview} from '../src/github.mjs';
 
 const patch='@@ -10,3 +10,2 @@\n keep();\n-guard();\n stay();';
@@ -38,4 +38,15 @@ test('GitHub inline review uses LEFT for a deleted guard',async()=>{
     assert.equal(sent.comments[0].line,11);
     assert.equal(sent.event,'COMMENT');
   }finally{globalThis.fetch=oldFetch;}
+});
+
+test('header-looking source text inside a hunk counts as a changed line',()=>{
+  assert.deepEqual([...removedLines('@@ -10,3 +10 @@\n---remaining;\n-guard();\n stay();')],[10,11]);
+  assert.deepEqual([...addedLines('@@ -10 +10,3 @@\n+++remaining;\n+guard();\n stay();')],[10,11]);
+});
+
+test('actual file headers before a hunk are not anchors',()=>{
+  const patch='--- a/test\n+++ b/test\n@@ -4 +4 @@\n-old();\n+new();';
+  assert.deepEqual([...removedLines(patch)],[4]);
+  assert.deepEqual([...addedLines(patch)],[4]);
 });

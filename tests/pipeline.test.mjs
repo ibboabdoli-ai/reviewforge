@@ -43,3 +43,17 @@ test('Draft PRs are skipped without sending diffs to AI',async()=>{
   const result=await analyzePullRequest({...target,postMode:'live'},d.methods);
   assert.equal(result.status,'skipped');assert.equal(d.counts().analyses,0);assert.equal(d.counts().posts,0);
 });
+
+test('legacy pipeline preserves distinct findings on opposing diff sides',async()=>{
+  const file={filename:'src/checkout.ts',status:'modified',patch:'@@ -1 +1 @@\n-old();\n+new();'};
+  const base={...report.findings[0],path:file.filename,line:1};
+  const d=deps(undefined,{
+    changedFiles:async()=>[file],
+    reviewWithAI:async()=>({summary:'Both sides checked',findings:[
+      {...base,side:'LEFT'}, {...base,side:'RIGHT'}, {...base,side:'RIGHT'}
+    ]})
+  });
+  const result=await analyzePullRequest({...target,postMode:'dry-run'},d.methods);
+  assert.equal(result.status,'completed');
+  assert.deepEqual(result.findings.map(f=>f.side).sort(),['LEFT','RIGHT']);
+});
