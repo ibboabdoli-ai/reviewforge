@@ -25,6 +25,15 @@ export function removedLines(patch='') {
   }
   return lines;
 }
+function patchTotalsMatch(file){
+  // GitHub reports whole-file counts even when the returned patch is incomplete.
+  // Callers without file totals retain their existing compatibility behavior.
+  if(!('additions' in file)&&!('deletions' in file)&&!('changes' in file))return true;
+  const {additions,deletions,changes}=file;
+  if(![additions,deletions].every(n=>Number.isSafeInteger(n)&&n>=0))return false;
+  if(changes!==undefined&&(!Number.isSafeInteger(changes)||changes!==additions+deletions))return false;
+  return addedLines(file.patch).size===additions&&removedLines(file.patch).size===deletions;
+}
 export function redactKnownTokens(patch){
   return patch.replace(/sk-(?:proj-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}/g,'[REDACTED_TOKEN]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi,'$1[REDACTED_TOKEN]');
@@ -68,6 +77,7 @@ export function selectFilesForReview(changedFiles){
     coverage.reviewable++;
     if(typeof file.patch!=='string' || !file.patch.trim()){coverage.missingPatch++;continue;}
     // Do not cut file hunks into invalid patches. Mark the review partial.
+    if(!patchTotalsMatch(file)){coverage.missingPatch++;continue;}
     if(file.patch.length>MAX_FILE_PATCH){coverage.oversized++;continue;}
     candidates.push({index,filename:file.filename,patch:redactKnownTokens(file.patch)});
   }
@@ -160,6 +170,7 @@ export function planReviewBatches(changedFiles,{maxBatches=MAX_MODEL_BATCHES,max
     }
     coverage.reviewable++;
     if(typeof file.patch!=='string'||!file.patch.trim()){coverage.missingPatch++;continue;}
+    if(!patchTotalsMatch(file)){coverage.missingPatch++;continue;}
     const chunks=splitUnifiedPatch(redactKnownTokens(file.patch));
     if(!chunks){coverage.oversized++;continue;}
     coverage.segments+=chunks.length;

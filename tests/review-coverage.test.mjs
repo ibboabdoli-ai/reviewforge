@@ -171,3 +171,128 @@ test('a failed batch never publishes a partial or clean review',async()=>{
  );
  assert.equal(m.calls().posts,0);
 });
+
+
+test('GitHub file totals expose omitted changed lines before selecting model patches',()=>{
+ const cases=[
+  [
+    "complete",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 1,
+      "deletions": 1,
+      "changes": 2
+    },
+    true
+  ],
+  [
+    "omitted whole hunk",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 2,
+      "deletions": 2,
+      "changes": 4
+    },
+    false
+  ],
+  [
+    "omitted deletion",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 1,
+      "deletions": 2,
+      "changes": 3
+    },
+    false
+  ],
+  [
+    "omitted addition",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 2,
+      "deletions": 1,
+      "changes": 3
+    },
+    false
+  ],
+  [
+    "wrong changes",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 1,
+      "deletions": 1,
+      "changes": 3
+    },
+    false
+  ],
+  [
+    "invalid metadata",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": "1",
+      "deletions": 1,
+      "changes": 2
+    },
+    false
+  ],
+  [
+    "missing deletion",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 1,
+      "changes": 2
+    },
+    false
+  ],
+  [
+    "deletion only",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -10,3 +10,2 @@\n keep();\n-guard();\n stay();",
+      "additions": 0,
+      "deletions": 1,
+      "changes": 1
+    },
+    true
+  ],
+  [
+    "legacy mock",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();"
+    },
+    true
+  ]
+];
+ for(const [label,file,complete] of cases){
+  for(const planner of [planReviewBatches,selectFilesForReview]){
+   const {coverage}=planner([file]);
+   assert.equal(coverage.complete,complete,label);
+   assert.equal(coverage.missingPatch,complete?0:1,label);
+  }
+ }
+});
+
+test('inconsistent GitHub file totals stop legacy review before quota or model use',async()=>{
+ const file={filename:'src/security.ts',status:'modified',patch:'@@ -1 +1 @@\\n-old();\\n+new();',additions:2,deletions:1,changes:3};
+ const m=mock([file]);let reservations=0;
+ const r=await analyzePullRequest({...target,postMode:'live'},{...m.dependencies,reserveModelCalls:async()=>{reservations++;return true;}});
+ assert.equal(r.status,'partial');assert.equal(r.coverage.complete,false);assert.equal(reservations,0);
+ assert.deepEqual(m.calls(),{posts:0,models:0});
+});
