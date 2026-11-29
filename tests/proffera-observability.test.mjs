@@ -18,7 +18,7 @@ test('deleted guards and workflow files make coverage incomplete before paid use
   assert.equal(coverage.complete,false);
   assert.equal(coverage.removedCode,1);
   assert.equal(coverage.removedWorkflows,1);
-  assert.equal(coverage.unanchoredDeletions,1);
+  assert.equal(coverage.unanchoredDeletions,0);
 });
 
 test('changed SHA after quota reservation stops before model call',async()=>{

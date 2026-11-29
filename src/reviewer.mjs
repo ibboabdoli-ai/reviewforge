@@ -14,24 +14,20 @@ export function addedLines(patch='') {
   }
   return lines;
 }
+export function removedLines(patch='') {
+  const lines=new Set();let oldLine=0;
+  for(const str of patch.split('\n')){
+    const match=str.match(/^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/);
+    if(match){oldLine=Number(match[1]);continue;}
+    if(str.startsWith('+++')||str.startsWith('---'))continue;
+    if(str.startsWith('-')){lines.add(oldLine);oldLine++;}
+    else if(str.startsWith(' '))oldLine++;
+  }
+  return lines;
+}
 export function redactKnownTokens(patch){
   return patch.replace(/sk-(?:proj-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}/g,'[REDACTED_TOKEN]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi,'$1[REDACTED_TOKEN]');
-}
-// Deleted guards cannot be anchored to added lines in the current reporter.
-// Keep the review incomplete until deleted-line findings are supported.
-function hasDeletionOnlyHunk(patch){
-  let inHunk=false,removed=false,added=false;
-  for(const line of patch.split('\n')){
-    if(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line)){
-      if(removed&&!added)return true;
-      inHunk=true;removed=false;added=false;
-    }else if(inHunk){
-      if(line.startsWith('-'))removed=true;
-      if(line.startsWith('+'))added=true;
-    }
-  }
-  return removed&&!added;
 }
 // Selection is deterministic, cost-bounded and never silently truncates a
 // unified diff: a partial patch can invalidate line numbers or hide a bug.
@@ -71,7 +67,6 @@ export function selectFilesForReview(changedFiles){
     }
     coverage.reviewable++;
     if(typeof file.patch!=='string' || !file.patch.trim()){coverage.missingPatch++;continue;}
-    if(hasDeletionOnlyHunk(file.patch)){coverage.unanchoredDeletions++;continue;}
     // Do not cut file hunks into invalid patches. Mark the review partial.
     if(file.patch.length>MAX_FILE_PATCH){coverage.oversized++;continue;}
     candidates.push({index,filename:file.filename,patch:redactKnownTokens(file.patch)});
@@ -165,7 +160,6 @@ export function planReviewBatches(changedFiles,{maxBatches=MAX_MODEL_BATCHES,max
     }
     coverage.reviewable++;
     if(typeof file.patch!=='string'||!file.patch.trim()){coverage.missingPatch++;continue;}
-    if(hasDeletionOnlyHunk(file.patch)){coverage.unanchoredDeletions++;continue;}
     const chunks=splitUnifiedPatch(redactKnownTokens(file.patch));
     if(!chunks){coverage.oversized++;continue;}
     coverage.segments+=chunks.length;
@@ -195,15 +189,22 @@ export function planReviewBatches(changedFiles,{maxBatches=MAX_MODEL_BATCHES,max
 
 const severity=['critical','high','medium','low'];
 export function validateFindings(raw,files) {
-  const byPath=new Map(files.map(f=>[f.filename,addedLines(f.patch)]));
+  const byPath=new Map();
+  for(const f of files){
+    const anchors=byPath.get(f.filename)||{RIGHT:new Set(),LEFT:new Set()};
+    for(const line of addedLines(f.patch))anchors.RIGHT.add(line);
+    for(const line of removedLines(f.patch))anchors.LEFT.add(line);
+    byPath.set(f.filename,anchors);
+  }
   const seen=new Set();const output=[];
   for(const f of (Array.isArray(raw)?raw:[]).slice(0,12)) {
-    if(!f||!byPath.has(f.path)||!byPath.get(f.path).has(f.line)||!severity.includes(f.severity))continue;
+    const side=f?.side??'RIGHT';
+    if(!f||!['LEFT','RIGHT'].includes(side)||!byPath.get(f.path)?.[side].has(f.line)||!severity.includes(f.severity))continue;
     if(!Number.isFinite(f.confidence)||f.confidence<0.75||f.confidence>1)continue;
     if(typeof f.title!=='string'||typeof f.body!=='string'||f.body.length<8)continue;
-    const key=f.path+':'+f.line;
+    const key=f.path+':'+side+':'+f.line;
     if(seen.has(key))continue;seen.add(key);
-    output.push({path:f.path,line:f.line,severity:f.severity,category:String(f.category||'correctness').slice(0,35),
+    output.push({path:f.path,line:f.line,side,severity:f.severity,category:String(f.category||'correctness').slice(0,35),
       title:f.title.slice(0,110),body:f.body.slice(0,900),confidence:f.confidence});
   }
   return output.slice(0,8);
@@ -222,8 +223,8 @@ export function localDemoReview(diff) {
 }
 const schema={type:'object',additionalProperties:false,required:['summary','findings'],properties:{
   summary:{type:'string'},findings:{type:'array',items:{type:'object',additionalProperties:false,
-    required:['path','line','severity','category','title','body','confidence'],properties:{
-    path:{type:'string'},line:{type:'integer'},severity:{type:'string',enum:severity},
+    required:['path','line','side','severity','category','title','body','confidence'],properties:{
+    path:{type:'string'},line:{type:'integer'},side:{type:'string',enum:['LEFT','RIGHT']},severity:{type:'string',enum:severity},
     category:{type:'string'},title:{type:'string'},body:{type:'string'},confidence:{type:'number'}
   }}}
 }};

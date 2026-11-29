@@ -112,7 +112,7 @@ export async function changedFiles({repoFullName,prNumber,token}) {
 }
 export async function postReview({repoFullName,prNumber,headSha,token,summary,findings,approval=false}) {
   const [owner,repo]=repoFullName.split('/');
-  const comments=findings.slice(0,8).map(f=>({path:f.path,line:f.line,side:'RIGHT',body:`**${f.severity.toUpperCase()} · ${f.title}**\n\n${f.body}\n\n_ReviewForge AI · Confidence: ${Math.round(f.confidence*100)}%_`}));
+  const comments=findings.slice(0,8).map(f=>({path:f.path,line:f.line,side:f.side||'RIGHT',body:`**${f.severity.toUpperCase()} · ${f.title}**\n\n${f.body}\n\n_ReviewForge AI · Confidence: ${Math.round(f.confidence*100)}%_`}));
   if(approval && findings.length)throw new Error('Cannot approve a PR with findings');
   const body={commit_id:headSha,event:approval?'APPROVE':'COMMENT',body:(approval?'<!-- reviewforge-fallback-approval:'+headSha+' -->\n':'')+`## ReviewForge AI review\n\n${summary}\n\n${findings.length} actionable finding(s). AI suggestions may contain mistakes; verify before merging.`,comments};
   try {
