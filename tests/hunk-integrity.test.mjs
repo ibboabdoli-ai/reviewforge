@@ -83,3 +83,29 @@ for(const [label,patch,additions,deletions,expected] of cases){
     });
   }
 }
+
+
+const syntheticToken='abcdefghijklmnop';
+const redactionCases=[
+  ['deletion-only cross-line Bearer', '@@ -10,5 +10 @@\n-/* Bearer\n-'+syntheticToken+'\n-*/\n-guard();\n stay();',0,4,true],
+  ['addition-only cross-line Bearer', '@@ -10 +10,5 @@\n+/* Bearer\n+'+syntheticToken+'\n+*/\n+guard();\n stay();',4,0,true],
+  ['context cross-line Bearer', '@@ -10,3 +10,3 @@\n /* Bearer\n '+syntheticToken+'\n-old();\n+new();',1,1,true],
+  ['same-line Bearer', '@@ -10 +10 @@\n-old();\n+Bearer '+syntheticToken,1,1,true],
+  ['redaction consumes a removal prefix', '@@ -10,3 +10 @@\n-Bearer\n-abcdefghijklmno\n stay();',0,2,false],
+  ['redaction consumes blank context', '@@ -10,4 +10,3 @@\n Bearer\n \n-'+syntheticToken+'\n stay();',0,1,false],
+];
+for(const [label,patch,additions,deletions,complete] of redactionCases){
+  for(const planner of [planReviewBatches,selectFilesForReview]){
+    test('redaction integrity: '+planner.name+' '+label,()=>{
+      const file={filename:'src/guard.mjs',status:'modified',patch,additions,deletions,changes:additions+deletions};
+      const result=planner([file]);
+      assert.equal(result.coverage.complete,complete);
+      const files=result.files??result.batches.flat();
+      if(!complete){assert.equal(files.length,0);return;}
+      assert.equal(files.length,1);
+      assert.equal(files[0].patch.includes(syntheticToken),false);
+      assert.equal(files[0].patch.includes('[REDACTED_TOKEN]'),true);
+      assert.deepEqual(files[0].patch.split('\n').map(line=>line[0]),patch.split('\n').map(line=>line[0]));
+    });
+  }
+}
