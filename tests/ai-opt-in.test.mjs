@@ -23,7 +23,7 @@ test('Dry-run review never posts, even with a valid model result', async () => {
     installationToken:async()=> 'fake-token',
     githubApi:async()=>({head:{sha},draft:false,state:'open'}),
     changedFiles:async()=>[{filename:'src/safe.js',patch:'@@ -1,0 +1,1 @@\n+const x=1;',status:'modified'}],
-    reviewWithAI:async()=>{modeled++;return {summary:'No issues',findings:[]};},
+    reviewWithAI:async()=>{modeled++;return {summary:'No issues',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};},
     postReview:async()=>{posted++;return 'inline';}
   };
   const result=await analyzePullRequest({repository:'test/repo',number:1,headSha:sha,installationId:1,postMode:'dry-run'},deps);

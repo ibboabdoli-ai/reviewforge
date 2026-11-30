@@ -1,6 +1,7 @@
 import { config } from './config.mjs';
-import { githubApi, installationToken, changedFiles, postReview } from './github.mjs';
-import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI } from './reviewer.mjs';
+import { distinctFindings } from './finding-identity.mjs';
+import { githubApi, installationToken, changedFiles, postReview, ChangedFileInventoryError } from './github.mjs';
+import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI, hasCompleteFindingDiagnostics } from './reviewer.mjs';
 import { repositoryAllowed } from './review-policy.mjs';
 import { selectReviewModel } from './model-router.mjs';
 
@@ -30,7 +31,18 @@ export async function analyzePullRequest({ repository, number, headSha, installa
   if ((initial.draft && !allowDraft) || initial.state!=='open') {
     return {status:'skipped',summary:'Pull request is draft or no longer open.',findings:[],posted:0};
   }
-  const {batches,coverage}=planReviewBatches(await filesFor({repoFullName:repository,prNumber:number,token}));
+  let files;
+  try{
+    files=await filesFor({repoFullName:repository,prNumber:number,token,headSha,expectedCount:initial.changed_files});
+  }catch(error){
+    if(!(error instanceof ChangedFileInventoryError))throw error;
+    return {status:'partial',posted:0,findings:[],summary:error.message+' No AI calls made.'};
+  }
+  const {batches,coverage}=planReviewBatches(files);
+  if(!coverage.complete || !batches.length) {
+    return {status:'partial',posted:0,findings:[],coverage,
+      summary:coverageSummary(coverage)+' Review incomplete; no AI calls made.'};
+  }
   // Reserve all model attempts BEFORE the first model call. An insufficient
   // global daily cap must not result in a half-reviewed PR or overspend.
   if(batches.length && deps.reserveModelCalls){
@@ -53,7 +65,8 @@ export async function analyzePullRequest({ repository, number, headSha, installa
       ...(choice?{model:choice.model,reasoningEffort:choice.effort,modelTier:choice.tier}:{})});
     return {
       summary:'Batch '+(index+1)+'/'+batches.length+(choice?' ['+choice.model+']':'')+': '+String(response.summary||'').slice(0,350),
-      findings:validateFindings(response.findings,part)
+      findings:validateFindings(response.findings,part),
+      diagnostics:response.diagnostics
     };
   }));
   if(batchResults.some(result=>result.status!=='fulfilled')){
@@ -64,8 +77,7 @@ export async function analyzePullRequest({ repository, number, headSha, installa
   const summaries=batchResults.map(result=>result.value.summary);
   const rawFindings=batchResults.flatMap(result=>result.value.findings);
   const severityRank={critical:0,high:1,medium:2,low:3};
-  const findings=rawFindings.sort((a,b)=>(severityRank[a.severity]??4)-(severityRank[b.severity]??4)||b.confidence-a.confidence)
-    .filter((f,i,all)=>all.findIndex(g=>g.path===f.path&&g.line===f.line)===i).slice(0,8);
+  const findings=distinctFindings(rawFindings.sort((a,b)=>(severityRank[a.severity]??4)-(severityRank[b.severity]??4)||b.confidence-a.confidence),8);
   const review={summary:summaries.join(' ').slice(0,1200)||'No reviewable text patches were available.',findings};
   const summary=coverageSummary(coverage)+' '+review.summary;
   const latest=await api(pullPath,token);
@@ -75,6 +87,9 @@ export async function analyzePullRequest({ repository, number, headSha, installa
   if (!coverage.complete || !batches.length) {
     // Never label a partial scan 'clean' or publish an incomplete review.
     return {status:'partial',summary:(postMode==='dry-run'?'[Preview only] ':'')+summary,findings:review.findings,posted:0,coverage};
+  }
+  if(batchResults.some(({value})=>!hasCompleteFindingDiagnostics(value.diagnostics,value.findings))) {
+    return {status:'partial',summary:summary+' Model finding diagnostics are incomplete or inconsistent; no complete verdict or approval is available.',findings:review.findings,posted:0,coverage};
   }
   if (postMode==='dry-run') {
     return {status:'completed',summary:`[Preview only — not posted to GitHub] ${summary}`,findings:review.findings,posted:0,coverage};

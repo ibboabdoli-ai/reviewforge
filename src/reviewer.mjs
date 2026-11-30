@@ -1,37 +1,83 @@
 import { config } from './config.mjs';
+import { findingIdentity } from './finding-identity.mjs';
 import { reviewSkillInstructions } from './review-skills.mjs';
 import { BEHAVIOR_TEST_REVIEW_METHOD } from './review-method.mjs';
 import { providerUsage } from './review-telemetry.mjs';
 
 export function addedLines(patch='') {
-  const lines=new Set(); let nextLine=0;
+  const lines=new Set(); let nextLine=0,inHunk=false;
   for(const str of patch.split('\n')) {
     const match=str.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if(match){nextLine=Number(match[1]);continue;}
-    if(str.startsWith('+++')||str.startsWith('---'))continue;
+    if(match){nextLine=Number(match[1]);inHunk=true;continue;}
+    if(!inHunk)continue;
     if(str.startsWith('+')) {lines.add(nextLine);nextLine++;}
     else if(str.startsWith(' '))nextLine++;
   }
   return lines;
 }
+export function removedLines(patch='') {
+  const lines=new Set();let oldLine=0,inHunk=false;
+  for(const str of patch.split('\n')){
+    const match=str.match(/^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/);
+    if(match){oldLine=Number(match[1]);inHunk=true;continue;}
+    if(!inHunk)continue;
+    if(str.startsWith('-')){lines.add(oldLine);oldLine++;}
+    else if(str.startsWith(' '))oldLine++;
+  }
+  return lines;
+}
+// File-wide addition/deletion totals do not detect omitted context or malformed hunk headers.
+function hasCompleteHunks(patch){
+  const lines=patch.split('\n');
+  if(lines.at(-1)==='')lines.pop();
+  // Some callers supply a unified file-header pair instead of GitHub's hunk-only patch.
+  if(lines[0]?.startsWith('--- ')&&lines[1]?.startsWith('+++ '))lines.splice(0,2);
+  let active=false,oldLeft=0,newLeft=0,canMark=false;
+  for(const line of lines){
+    const h=line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/);
+    if(h){
+      if(active&&(oldLeft!==0||newLeft!==0))return false;
+      const oldStart=Number(h[1]),newStart=Number(h[3]);
+      oldLeft=Number(h[2]??1);newLeft=Number(h[4]??1);
+      if(![oldStart,newStart,oldLeft,newLeft].every(n=>Number.isSafeInteger(n)&&n>=0)||
+         (oldLeft>0&&oldStart===0)||(newLeft>0&&newStart===0))return false;
+      active=true;canMark=false;continue;
+    }
+    if(!active)return false;
+    if(line==='\\ No newline at end of file'){
+      if(!canMark)return false;
+      canMark=false;continue;
+    }
+    if(![' ','+','-'].includes(line[0]))return false;
+    if(line[0]!=='+'&&--oldLeft<0)return false;
+    if(line[0]!=='-'&&--newLeft<0)return false;
+    canMark=true;
+  }
+  return active&&oldLeft===0&&newLeft===0;
+}
+function patchTotalsMatch(file){
+  if(!hasCompleteHunks(file.patch))return false;
+  // GitHub reports whole-file counts even when the returned patch is incomplete.
+  // Callers without file totals retain their existing compatibility behavior.
+  if(!('additions' in file)&&!('deletions' in file)&&!('changes' in file))return true;
+  const {additions,deletions,changes}=file;
+  if(![additions,deletions].every(n=>Number.isSafeInteger(n)&&n>=0))return false;
+  if(changes!==undefined&&(!Number.isSafeInteger(changes)||changes!==additions+deletions))return false;
+  return addedLines(file.patch).size===additions&&removedLines(file.patch).size===deletions;
+}
 export function redactKnownTokens(patch){
   return patch.replace(/sk-(?:proj-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}/g,'[REDACTED_TOKEN]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi,'$1[REDACTED_TOKEN]');
 }
-// Deleted guards cannot be anchored to added lines in the current reporter.
-// Keep the review incomplete until deleted-line findings are supported.
-function hasDeletionOnlyHunk(patch){
-  let inHunk=false,removed=false,added=false;
-  for(const line of patch.split('\n')){
-    if(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line)){
-      if(removed&&!added)return true;
-      inHunk=true;removed=false;added=false;
-    }else if(inHunk){
-      if(line.startsWith('-'))removed=true;
-      if(line.startsWith('+'))added=true;
-    }
-  }
-  return removed&&!added;
+// Preserve the unified-diff prefix when a known Bearer token is on the next line.
+// Any other redaction that damages a hunk must fail closed before model input.
+function redactReviewPatch(file){
+  const patch=redactKnownTokens(file.patch.replace(/(Bearer[^\S\r\n]*\r?\n[ +\-][^\S\r\n]*)[A-Za-z0-9._-]{16,}/gi,'$1[REDACTED_TOKEN]'));
+  const originalLines=file.patch.split('\n'),redactedLines=patch.split('\n');
+  if(originalLines.length!==redactedLines.length||
+     originalLines.some((line,i)=>line[0]!==redactedLines[i][0])||
+     !patchTotalsMatch({...file,patch}))return null;
+  return patch;
 }
 // Selection is deterministic, cost-bounded and never silently truncates a
 // unified diff: a partial patch can invalidate line numbers or hide a bug.
@@ -71,10 +117,13 @@ export function selectFilesForReview(changedFiles){
     }
     coverage.reviewable++;
     if(typeof file.patch!=='string' || !file.patch.trim()){coverage.missingPatch++;continue;}
-    if(hasDeletionOnlyHunk(file.patch)){coverage.unanchoredDeletions++;continue;}
     // Do not cut file hunks into invalid patches. Mark the review partial.
+    if(!patchTotalsMatch(file)){coverage.missingPatch++;continue;}
     if(file.patch.length>MAX_FILE_PATCH){coverage.oversized++;continue;}
-    candidates.push({index,filename:file.filename,patch:redactKnownTokens(file.patch)});
+    const patch=redactReviewPatch(file);
+    if(patch===null){coverage.missingPatch++;continue;}
+    if(patch.length>MAX_FILE_PATCH){coverage.oversized++;continue;}
+    candidates.push({index,filename:file.filename,patch});
   }
   candidates.sort((a,b)=>priority(a.filename)-priority(b.filename)||a.index-b.index);
   let used=0;
@@ -165,8 +214,10 @@ export function planReviewBatches(changedFiles,{maxBatches=MAX_MODEL_BATCHES,max
     }
     coverage.reviewable++;
     if(typeof file.patch!=='string'||!file.patch.trim()){coverage.missingPatch++;continue;}
-    if(hasDeletionOnlyHunk(file.patch)){coverage.unanchoredDeletions++;continue;}
-    const chunks=splitUnifiedPatch(redactKnownTokens(file.patch));
+    if(!patchTotalsMatch(file)){coverage.missingPatch++;continue;}
+    const patch=redactReviewPatch(file);
+    if(patch===null){coverage.missingPatch++;continue;}
+    const chunks=splitUnifiedPatch(patch);
     if(!chunks){coverage.oversized++;continue;}
     coverage.segments+=chunks.length;
     candidates.push({index,filename:file.filename,chunks});
@@ -195,18 +246,42 @@ export function planReviewBatches(changedFiles,{maxBatches=MAX_MODEL_BATCHES,max
 
 const severity=['critical','high','medium','low'];
 export function validateFindings(raw,files) {
-  const byPath=new Map(files.map(f=>[f.filename,addedLines(f.patch)]));
-  const seen=new Set();const output=[];
+  const byPath=new Map();
+  for(const f of files){
+    const anchors=byPath.get(f.filename)||{RIGHT:new Set(),LEFT:new Set()};
+    for(const line of addedLines(f.patch))anchors.RIGHT.add(line);
+    for(const line of removedLines(f.patch))anchors.LEFT.add(line);
+    byPath.set(f.filename,anchors);
+  }
+  const seen=new Map();const output=[];
   for(const f of (Array.isArray(raw)?raw:[]).slice(0,12)) {
-    if(!f||!byPath.has(f.path)||!byPath.get(f.path).has(f.line)||!severity.includes(f.severity))continue;
+    const side=f?.side??'RIGHT';
+    if(!f||!['LEFT','RIGHT'].includes(side)||!byPath.get(f.path)?.[side].has(f.line)||!severity.includes(f.severity))continue;
     if(!Number.isFinite(f.confidence)||f.confidence<0.75||f.confidence>1)continue;
     if(typeof f.title!=='string'||typeof f.body!=='string'||f.body.length<8)continue;
-    const key=f.path+':'+f.line;
-    if(seen.has(key))continue;seen.add(key);
-    output.push({path:f.path,line:f.line,severity:f.severity,category:String(f.category||'correctness').slice(0,35),
-      title:f.title.slice(0,110),body:f.body.slice(0,900),confidence:f.confidence});
+    const normalized={path:f.path,line:f.line,side,severity:f.severity,category:String(f.category||'correctness').slice(0,35),
+      title:f.title.slice(0,110),body:f.body.slice(0,900),confidence:f.confidence};
+    const key=findingIdentity(normalized);
+    const priorIndex=seen.get(key);
+    if(priorIndex!==undefined){
+      // Keep the most serious copy of a cause, not just the earliest anchor.
+      if(severity.indexOf(normalized.severity)<severity.indexOf(output[priorIndex].severity))
+        output[priorIndex]=normalized;
+      continue;
+    }
+    seen.set(key,output.length);
+    output.push(normalized);
   }
   return output.slice(0,8);
+}
+// An empty validated list is not evidence that the model found nothing.
+export function hasCompleteFindingDiagnostics(stats,findings) {
+  return Array.isArray(findings) && !!stats &&
+    [stats.modelSuggestions,stats.acceptedFindings,stats.filteredFindings].every(
+      n=>Number.isSafeInteger(n)&&n>=0&&n<=1000) &&
+    stats.filteredFindings===0 &&
+    stats.modelSuggestions===stats.acceptedFindings &&
+    stats.acceptedFindings===findings.length;
 }
 export function localDemoReview(diff) {
   const text=String(diff).slice(0,16000);const findings=[];
@@ -222,8 +297,8 @@ export function localDemoReview(diff) {
 }
 const schema={type:'object',additionalProperties:false,required:['summary','findings'],properties:{
   summary:{type:'string'},findings:{type:'array',items:{type:'object',additionalProperties:false,
-    required:['path','line','severity','category','title','body','confidence'],properties:{
-    path:{type:'string'},line:{type:'integer'},severity:{type:'string',enum:severity},
+    required:['path','line','side','severity','category','title','body','confidence'],properties:{
+    path:{type:'string'},line:{type:'integer'},side:{type:'string',enum:['LEFT','RIGHT']},severity:{type:'string',enum:severity},
     category:{type:'string'},title:{type:'string'},body:{type:'string'},confidence:{type:'number'}
   }}}
 }};

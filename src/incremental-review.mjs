@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { distinctFindings } from './finding-identity.mjs';
 import { config } from './config.mjs';
-import { githubApi, installationToken, changedFiles, postReview } from './github.mjs';
-import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI } from './reviewer.mjs';
+import { githubApi, installationToken, changedFiles, postReview, ChangedFileInventoryError } from './github.mjs';
+import { planReviewBatches, coverageSummary, validateFindings, reviewWithAI, hasCompleteFindingDiagnostics } from './reviewer.mjs';
 import { repositoryAllowed, isProffera } from './review-policy.mjs';
 import { selectReviewModel } from './model-router.mjs';
 import { collectReviewContext } from './review-context.mjs';
@@ -40,9 +41,15 @@ export async function analyzePullRequestStep({
     findings:[],posted:0
   };
 
-  const files=await (deps.changedFiles || changedFiles)({
-    repoFullName:repository,prNumber:number,token
-  });
+  let files;
+  try{
+    files=await (deps.changedFiles || changedFiles)({
+      repoFullName:repository,prNumber:number,token,headSha,expectedCount:initial.changed_files
+    });
+  }catch(error){
+    if(!(error instanceof ChangedFileInventoryError))throw error;
+    return {status:'partial',posted:0,findings:[],summary:error.message+' No AI calls made.'};
+  }
   // Keep individual LLM calls modest enough for Vercel's 120s maximum.
   // The legacy all-at-once pipeline retains its previous batch size.
   const {batches,coverage}=planReviewBatches(files,{maxBatchCharacters:24000});
@@ -191,10 +198,8 @@ export async function analyzePullRequestStep({
 
   const raw=results.flatMap(r=>r.findings);
   const rank={critical:0,high:1,medium:2,low:3};
-  const findings=raw.sort((a,b)=>(rank[a.severity]??4)-(rank[b.severity]??4)||
-    b.confidence-a.confidence)
-    .filter((f,i,arr)=>arr.findIndex(g=>g.path===f.path&&g.line===f.line)===i)
-    .slice(0,8);
+  const findings=distinctFindings(raw.sort((a,b)=>(rank[a.severity]??4)-(rank[b.severity]??4)||
+    b.confidence-a.confidence),8);
   const review={findings,summary:results.map(r=>r.summary).join(' ').slice(0,1200)};
   const summary=coverageSummary(coverage)+' '+review.summary;
   const current=await api(pullPath,token);
@@ -202,6 +207,11 @@ export async function analyzePullRequestStep({
      (current.draft && !allowDraft)) return {
     status:'superseded',summary:'PR changed during staged analysis; no GitHub comments posted.',
     findings:[],posted:0
+  };
+  if(results.some((r,i)=>!hasCompleteFindingDiagnostics(r.diagnostics,r.findings) ||
+      validateFindings(r.findings,batches[i]).length!==r.findings.length)) return {
+    status:'partial',summary:summary+' Model finding diagnostics are incomplete or inconsistent; no complete verdict or approval is available.',
+    findings,posted:0,coverage
   };
   if(postMode==='dry-run') return {
     status:'completed',summary:'[Preview only — not posted to GitHub] '+summary,

@@ -14,7 +14,7 @@ function mock(files){
   githubApi:async()=>({head:{sha},draft:false,state:'open'}),
   installationToken:async()=> 'fake',
   changedFiles:async()=> files,
-  reviewWithAI:async()=>{models++;return {summary:'No issues seen in selected files.',findings:[]}},
+  reviewWithAI:async()=>{models++;return {summary:'No issues seen in selected files.',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}}},
   postReview:async()=>{posts++;return 'inline'}
  },calls:()=>({posts,models})};
 }
@@ -63,7 +63,8 @@ test('unknown or unavailable patches are disclosed, not silently skipped',async(
  const r=await analyzePullRequest({...target,postMode:'dry-run'},m.dependencies);
  assert.equal(r.status,'partial');assert.equal(r.coverage.missingPatch,1);
  assert.equal(r.coverage.reviewed,1);
- assert.deepEqual(m.calls(),{posts:0,models:1});
+ assert.match(r.summary,/Review incomplete; no AI calls made/);
+ assert.deepEqual(m.calls(),{posts:0,models:0});
 });
 test('security sensitive files prioritized over components in bounded review',()=>{
  const selection=selectFilesForReview(makeFiles(50));
@@ -95,8 +96,9 @@ test('reviews across batches deduplicate findings and cap published comments',as
  const r=await analyzePullRequest({...target,postMode:'dry-run'},{
   ...m.dependencies,reviewWithAI:async batch=>({
    summary:'Evidence-based review',
-   findings:batch.slice(0,10).map(f=>({path:f.filename,line:1,severity:'high',
-      category:'correctness',title:'Specific regression',body:'Concrete unsafe behavior requiring a guard.',confidence:.93}))
+   findings:batch.slice(0,8).map(f=>({path:f.filename,line:1,severity:'high',
+      category:'correctness',title:'Specific regression',body:'Concrete unsafe behavior requiring a guard.',confidence:.93})),
+   diagnostics:{modelSuggestions:Math.min(batch.length,8),acceptedFindings:Math.min(batch.length,8),filteredFindings:0}
   })
  });
  assert.equal(r.status,'completed');assert.equal(r.findings.length,8);assert.equal(r.posted,0);
@@ -111,7 +113,7 @@ test('approved repository selects Sol for sensitive code in every applicable bat
   const m=mock([{filename:'src/api/payment.ts',status:'modified',patch:'@@ -0,0 +1,1 @@\n+const payment = 1;'}]);
   const result=await analyzePullRequest({...target,postMode:'dry-run'},{
    ...m.dependencies,
-   reviewWithAI:async (part,options)=>{calls.push(options);return {summary:'Done',findings:[]};}
+   reviewWithAI:async (part,options)=>{calls.push(options);return {summary:'Done',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};}
   });
   assert.equal(result.status,'completed');assert.equal(calls.length,1);
   assert.equal(calls[0].model,config.openai.modelDeep);
@@ -127,7 +129,7 @@ test('unapproved repository keeps legacy model without forcing routing',async()=
   const m=mock([{filename:'src/api/payment.ts',status:'modified',patch:'@@ -0,0 +1,1 @@\n+const payment = 1;'}]);
   const result=await analyzePullRequest({...target,postMode:'dry-run'},{
    ...m.dependencies,
-   reviewWithAI:async (part,options)=>{calls.push(options);return {summary:'Done',findings:[]};}
+   reviewWithAI:async (part,options)=>{calls.push(options);return {summary:'Done',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};}
   });
   assert.equal(result.status,'completed');
   assert.equal(calls[0].model,undefined);
@@ -144,7 +146,7 @@ test('independent model batches start together within one serverless invocation'
   reviewWithAI:async (_part,{batchIndex})=>{
    started.push(batchIndex);
    await gate;
-   return {summary:'Completed one batch',findings:[]};
+   return {summary:'Completed one batch',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};
   }
  });
  await new Promise(resolve=>setImmediate(resolve));
@@ -163,10 +165,135 @@ test('a failed batch never publishes a partial or clean review',async()=>{
    ...m.dependencies,
    reviewWithAI:async (_part,{batchIndex})=>{
     if(batchIndex===2)throw new Error('Model timeout');
-    return {summary:'Only one batch completed',findings:[]};
+    return {summary:'Only one batch completed',findings:[],diagnostics:{modelSuggestions:0,acceptedFindings:0,filteredFindings:0}};
    }
   }),
   error=>error?.nonRetryable===true && /no complete review verdict/.test(error.message)
  );
  assert.equal(m.calls().posts,0);
+});
+
+
+test('GitHub file totals expose omitted changed lines before selecting model patches',()=>{
+ const cases=[
+  [
+    "complete",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 1,
+      "deletions": 1,
+      "changes": 2
+    },
+    true
+  ],
+  [
+    "omitted whole hunk",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 2,
+      "deletions": 2,
+      "changes": 4
+    },
+    false
+  ],
+  [
+    "omitted deletion",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 1,
+      "deletions": 2,
+      "changes": 3
+    },
+    false
+  ],
+  [
+    "omitted addition",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 2,
+      "deletions": 1,
+      "changes": 3
+    },
+    false
+  ],
+  [
+    "wrong changes",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 1,
+      "deletions": 1,
+      "changes": 3
+    },
+    false
+  ],
+  [
+    "invalid metadata",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": "1",
+      "deletions": 1,
+      "changes": 2
+    },
+    false
+  ],
+  [
+    "missing deletion",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();",
+      "additions": 1,
+      "changes": 2
+    },
+    false
+  ],
+  [
+    "deletion only",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -10,3 +10,2 @@\n keep();\n-guard();\n stay();",
+      "additions": 0,
+      "deletions": 1,
+      "changes": 1
+    },
+    true
+  ],
+  [
+    "legacy mock",
+    {
+      "filename": "src/security.ts",
+      "status": "modified",
+      "patch": "@@ -1,2 +1,2 @@\n-old();\n+new();\n keep();"
+    },
+    true
+  ]
+];
+ for(const [label,file,complete] of cases){
+  for(const planner of [planReviewBatches,selectFilesForReview]){
+   const {coverage}=planner([file]);
+   assert.equal(coverage.complete,complete,label);
+   assert.equal(coverage.missingPatch,complete?0:1,label);
+  }
+ }
+});
+
+test('inconsistent GitHub file totals stop legacy review before quota or model use',async()=>{
+ const file={filename:'src/security.ts',status:'modified',patch:'@@ -1 +1 @@\\n-old();\\n+new();',additions:2,deletions:1,changes:3};
+ const m=mock([file]);let reservations=0;
+ const r=await analyzePullRequest({...target,postMode:'live'},{...m.dependencies,reserveModelCalls:async()=>{reservations++;return true;}});
+ assert.equal(r.status,'partial');assert.equal(r.coverage.complete,false);assert.equal(reservations,0);
+ assert.deepEqual(m.calls(),{posts:0,models:0});
 });
