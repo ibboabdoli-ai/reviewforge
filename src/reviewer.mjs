@@ -68,6 +68,16 @@ export function redactKnownTokens(patch){
   return patch.replace(/sk-(?:proj-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}/g,'[REDACTED_TOKEN]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi,'$1[REDACTED_TOKEN]');
 }
+// Preserve the unified-diff prefix when a known Bearer token is on the next line.
+// Any other redaction that damages a hunk must fail closed before model input.
+function redactReviewPatch(file){
+  const patch=redactKnownTokens(file.patch.replace(/(Bearer[^\S\r\n]*\r?\n[ +\-][^\S\r\n]*)[A-Za-z0-9._-]{16,}/gi,'$1[REDACTED_TOKEN]'));
+  const originalLines=file.patch.split('\n'),redactedLines=patch.split('\n');
+  if(originalLines.length!==redactedLines.length||
+     originalLines.some((line,i)=>line[0]!==redactedLines[i][0])||
+     !patchTotalsMatch({...file,patch}))return null;
+  return patch;
+}
 // Selection is deterministic, cost-bounded and never silently truncates a
 // unified diff: a partial patch can invalidate line numbers or hide a bug.
 const SKIPPED_PATH=/(^|\/)(\.env(?:\.|$)|id_rsa$)|\.(pem|key)$/i;
@@ -109,7 +119,10 @@ export function selectFilesForReview(changedFiles){
     // Do not cut file hunks into invalid patches. Mark the review partial.
     if(!patchTotalsMatch(file)){coverage.missingPatch++;continue;}
     if(file.patch.length>MAX_FILE_PATCH){coverage.oversized++;continue;}
-    candidates.push({index,filename:file.filename,patch:redactKnownTokens(file.patch)});
+    const patch=redactReviewPatch(file);
+    if(patch===null){coverage.missingPatch++;continue;}
+    if(patch.length>MAX_FILE_PATCH){coverage.oversized++;continue;}
+    candidates.push({index,filename:file.filename,patch});
   }
   candidates.sort((a,b)=>priority(a.filename)-priority(b.filename)||a.index-b.index);
   let used=0;
@@ -201,7 +214,9 @@ export function planReviewBatches(changedFiles,{maxBatches=MAX_MODEL_BATCHES,max
     coverage.reviewable++;
     if(typeof file.patch!=='string'||!file.patch.trim()){coverage.missingPatch++;continue;}
     if(!patchTotalsMatch(file)){coverage.missingPatch++;continue;}
-    const chunks=splitUnifiedPatch(redactKnownTokens(file.patch));
+    const patch=redactReviewPatch(file);
+    if(patch===null){coverage.missingPatch++;continue;}
+    const chunks=splitUnifiedPatch(patch);
     if(!chunks){coverage.oversized++;continue;}
     coverage.segments+=chunks.length;
     candidates.push({index,filename:file.filename,chunks});
