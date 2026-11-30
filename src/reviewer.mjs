@@ -1,4 +1,5 @@
 import { config } from './config.mjs';
+import { findingIdentity } from './finding-identity.mjs';
 import { reviewSkillInstructions } from './review-skills.mjs';
 import { BEHAVIOR_TEST_REVIEW_METHOD } from './review-method.mjs';
 import { providerUsage } from './review-telemetry.mjs';
@@ -252,16 +253,24 @@ export function validateFindings(raw,files) {
     for(const line of removedLines(f.patch))anchors.LEFT.add(line);
     byPath.set(f.filename,anchors);
   }
-  const seen=new Set();const output=[];
+  const seen=new Map();const output=[];
   for(const f of (Array.isArray(raw)?raw:[]).slice(0,12)) {
     const side=f?.side??'RIGHT';
     if(!f||!['LEFT','RIGHT'].includes(side)||!byPath.get(f.path)?.[side].has(f.line)||!severity.includes(f.severity))continue;
     if(!Number.isFinite(f.confidence)||f.confidence<0.75||f.confidence>1)continue;
     if(typeof f.title!=='string'||typeof f.body!=='string'||f.body.length<8)continue;
-    const key=f.path+':'+side+':'+f.line;
-    if(seen.has(key))continue;seen.add(key);
-    output.push({path:f.path,line:f.line,side,severity:f.severity,category:String(f.category||'correctness').slice(0,35),
-      title:f.title.slice(0,110),body:f.body.slice(0,900),confidence:f.confidence});
+    const normalized={path:f.path,line:f.line,side,severity:f.severity,category:String(f.category||'correctness').slice(0,35),
+      title:f.title.slice(0,110),body:f.body.slice(0,900),confidence:f.confidence};
+    const key=findingIdentity(normalized);
+    const priorIndex=seen.get(key);
+    if(priorIndex!==undefined){
+      // Keep the most serious copy of a cause, not just the earliest anchor.
+      if(severity.indexOf(normalized.severity)<severity.indexOf(output[priorIndex].severity))
+        output[priorIndex]=normalized;
+      continue;
+    }
+    seen.set(key,output.length);
+    output.push(normalized);
   }
   return output.slice(0,8);
 }
